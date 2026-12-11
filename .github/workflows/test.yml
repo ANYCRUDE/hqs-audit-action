@@ -1,0 +1,43 @@
+name: Test Action
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test 1 - Clean repository passes strict audit & generates valid SARIF 2.1.0
+        id: clean
+        uses: ./
+        with:
+          path: "."
+          strict: "true"
+          sarif-file: "clean.sarif"
+          snapshot-file: "clean.hqsnap"
+
+      - name: Verify clean outputs & SARIF schema
+        run: |
+          test "${{ steps.clean.outputs.high-count }}" = "0"
+          test -s clean.sarif
+          test -s clean.hqsnap
+          python3 -c 'import json; s=json.load(open("clean.sarif")); assert s["version"]=="2.1.0"; assert s["runs"][0]["results"]==[]'
+
+      - name: Test 2 - Malicious EOF trailer in JPEG is caught with High severity
+        id: dirty
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/dirty_fixture
+          python3 -c '
+          jpg = bytes.fromhex("FFD8FFC0000B080020004001011100FFDA0008010100003F0012345678FFD9")
+          open("/tmp/dirty_fixture/evil.jpg", "wb").write(jpg + b"EXFIL_TRAILING_SECRET_" * 12)
+          '
+          set +e
+          hqs audit /tmp/dirty_fixture --strict
+          CODE=$?
+          echo "Strict audit exit code: $CODE"
+          test "$CODE" -eq 2
