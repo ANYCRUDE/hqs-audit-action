@@ -1,5 +1,5 @@
 name: "HQ-Sphere Supply-Chain & Stego Audit"
-description: "Audit repositories, uploads, and release artifacts for LSB steganography, EOF trailers, embedded encrypted payloads, and XOR/block-swap tampering with SARIF 2.1.0 output."
+description: "Inspect files and structural snapshots for media and stream anomalies, with an optional local SARIF 2.1.0 file and baseline comparison."
 author: "ANYCRUDE"
 branding:
   icon: "shield"
@@ -11,9 +11,9 @@ inputs:
     required: false
     default: "."
   version:
-    description: "ANYCRUDE/pg_hqsphere release tag for the prebuilt hqs binary"
+    description: "CLI tag. Defaults to v0.2.1 on Linux arm64 and v0.2.0 on Linux x86_64 and macOS arm64."
     required: false
-    default: "v0.2.0"
+    default: ""
   strict:
     description: "Fail the step when any High-severity finding (HQ001-HQ003) or new alert is detected"
     required: false
@@ -23,7 +23,7 @@ inputs:
     required: false
     default: "hqs-audit.sarif"
   snapshot-file:
-    description: "Optional path to also save a CRC32-verified .hqsnap integrity snapshot"
+    description: "Optional path to also save the analyzed structural snapshot"
     required: false
     default: ""
   baseline-snapshot:
@@ -41,77 +41,43 @@ outputs:
   medium-count:
     description: "Number of Medium-severity findings detected"
     value: ${{ steps.run.outputs.medium_count }}
+  skipped-count:
+    description: "Files skipped by size, or unknown when coverage is unavailable"
+    value: ${{ steps.run.outputs.skipped_count }}
+  integrity-mode:
+    description: "sha256, structural_hqs1, mixed_hqs1 or unknown. Empty without a baseline."
+    value: ${{ steps.run.outputs.integrity_mode }}
+  unchanged-count:
+    description: "Unchanged according to integrity-mode. Only sha256 confirms content."
+    value: ${{ steps.run.outputs.unchanged_count }}
+  structural-match-count:
+    description: "Structural matches with a baseline, unknown if unavailable, empty without a baseline"
+    value: ${{ steps.run.outputs.structural_match_count }}
+  byte-verified-unchanged-count:
+    description: "Byte-verified unchanged files with a baseline, unknown if unavailable, empty without a baseline"
+    value: ${{ steps.run.outputs.byte_verified_unchanged_count }}
+  unanalyzed-count:
+    description: "Unanalyzed files with a baseline, unknown if unavailable, empty without a baseline"
+    value: ${{ steps.run.outputs.unanalyzed_count }}
 
 runs:
   using: "composite"
   steps:
-    - name: Download & verify hqs release binary
+    - name: Download and verify hqs
+      id: install
       shell: bash
       env:
         HQS_VERSION: ${{ inputs.version }}
-      run: |
-        set -euo pipefail
-        OS="$(uname -s)"
-        ARCH="$(uname -m)"
-        case "$OS-$ARCH" in
-          Linux-x86_64)  ARTIFACT="hqs-linux-x86_64" ;;
-          Darwin-arm64)  ARTIFACT="hqs-macos-arm64" ;;
-          *)
-            echo "::error::Unsupported runner platform: $OS-$ARCH (supported: Linux-x86_64, Darwin-arm64)"
-            exit 1
-            ;;
-        esac
+      run: python3 -I "$GITHUB_ACTION_PATH/scripts/install.py"
 
-        BASE_URL="https://github.com/ANYCRUDE/pg_hqsphere/releases/download/${HQS_VERSION}"
-        TMP_BIN="$(mktemp -d)"
-        curl -fsSL "${BASE_URL}/${ARTIFACT}.tar.gz" -o "${TMP_BIN}/${ARTIFACT}.tar.gz"
-        curl -fsSL "${BASE_URL}/${ARTIFACT}.sha256" -o "${TMP_BIN}/${ARTIFACT}.sha256"
-        (cd "$TMP_BIN" && if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "${ARTIFACT}.sha256"; else shasum -a 256 -c "${ARTIFACT}.sha256"; fi)
-        tar -xzf "${TMP_BIN}/${ARTIFACT}.tar.gz" -C "${TMP_BIN}"
-        chmod +x "${TMP_BIN}/hqs"
-        echo "${TMP_BIN}" >> "$GITHUB_PATH"
-
-    - name: Run HQ-Sphere Audit
+    - name: Audit one consistent snapshot
       id: run
       shell: bash
       env:
+        HQS_BIN: ${{ steps.install.outputs.binary }}
         TARGET_PATH: ${{ inputs.path }}
         STRICT_MODE: ${{ inputs.strict }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         SNAPSHOT_FILE: ${{ inputs.snapshot-file }}
         BASELINE_SNAP: ${{ inputs.baseline-snapshot }}
-      run: |
-        set -euo pipefail
-
-        # Always produce human-readable summary + JSON counts
-        JSON_OUT="$(mktemp)"
-        hqs audit "$TARGET_PATH" --json > "$JSON_OUT"
-        HIGH="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["high_count"])' "$JSON_OUT")"
-        MED="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["medium_count"])' "$JSON_OUT")"
-        echo "high_count=$HIGH" >> "$GITHUB_OUTPUT"
-        echo "medium_count=$MED" >> "$GITHUB_OUTPUT"
-
-        if [ -n "$SARIF_FILE" ]; then
-          hqs audit "$TARGET_PATH" --sarif > "$SARIF_FILE"
-          echo "sarif_file=$SARIF_FILE" >> "$GITHUB_OUTPUT"
-        fi
-
-        if [ -n "$SNAPSHOT_FILE" ] && [ -d "$TARGET_PATH" ]; then
-          hqs snapshot "$TARGET_PATH" --out "$SNAPSHOT_FILE"
-        fi
-
-        if [ -n "$BASELINE_SNAP" ]; then
-          CURR_SNAP="$SNAPSHOT_FILE"
-          if [ -z "$CURR_SNAP" ]; then
-            CURR_SNAP="$(mktemp --suffix=.hqsnap)"
-            hqs snapshot "$TARGET_PATH" --out "$CURR_SNAP"
-          fi
-          hqs diff "$BASELINE_SNAP" "$CURR_SNAP"
-        fi
-
-        # Human-readable report and strict exit code
-        if [ "$STRICT_MODE" = "true" ]; then
-          hqs audit "$TARGET_PATH" --strict
-        else
-          hqs audit "$TARGET_PATH"
-        fi
+      run: python3 -I "$GITHUB_ACTION_PATH/scripts/audit.py"
